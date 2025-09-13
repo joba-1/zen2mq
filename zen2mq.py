@@ -13,8 +13,9 @@ import paho.mqtt.client as mqtt
 import os
 from influxdb_client import InfluxDBClient, Point, WriteOptions
 
-mqtt_info = ('job4', 1883)
-INFLUX_URL = "http://job4:8086"
+
+mqtt_info = ('localhost', 1883)
+INFLUX_URL = "http://localhost:8086"
 
 
 class ServicePoller:
@@ -192,7 +193,10 @@ listener = ServiceListener(zeroconf)
 browser = ServiceBrowser(zeroconf, "_services._dns-sd._udp.local.", listener)
 
 try:
-    input("Press enter to exit...\n")
+    while True:
+        time.sleep(0.1)
+except KeyboardInterrupt:
+    print("Shutting down...")
 finally:
     poller.stop()
     mqtt_client.loop_stop()
