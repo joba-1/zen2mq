@@ -10,9 +10,10 @@ import requests
 import json
 import paho.mqtt.client as mqtt
 import os
-
+from influxdb_client import InfluxDBClient, Point, WriteOptions
 
 mqtt_info = ('job4', 1883)
+INFLUX_URL = "http://job4:8086"
 
 
 class ServicePoller:
@@ -22,6 +23,11 @@ class ServicePoller:
         self.thread = None
         self.mqtt_client = None
         self.mqtt_topic_prefix = os.path.splitext(os.path.basename(__file__))[0]
+        self.influx_client = InfluxDBClient(
+            url=INFLUX_URL,
+            database=self.mqtt_topic_prefix
+        )
+        self.write_api = self.influx_client.write_api(write_options=WriteOptions(batch_size=1))
 
     def set_mqtt_client(self, client):
         self.mqtt_client = client
@@ -43,6 +49,7 @@ class ServicePoller:
         self.running = False
         if self.thread:
             self.thread.join()
+        self.influx_client.close()
 
     def poll_services(self):
         while self.running:
@@ -53,13 +60,19 @@ class ServicePoller:
                     if response.status_code == 200:
                         try:
                             data = response.json()
-                            # Construct topic: replace hyphen by slash and cut at "._zendure"
+
                             zendure_index = name.find("._zendure")
                             if zendure_index != -1:
                                 name = name[:zendure_index]
-                            topic = f"{self.mqtt_topic_prefix}/{name.replace('-', '/')}"
+                            name_sections = name.split('-')
+                            topic = f"{self.mqtt_topic_prefix}/{'/'.join(name_sections)}"
                             if self.mqtt_client:
                                 self.mqtt_client.publish(topic, json.dumps(data))
+                            
+                            point = Point(name_sections[1]) \
+                                .tag("product", name_sections[2]) \
+                                .field("data", json.dumps(data))
+                            self.write_api.write(record=point)
                         except Exception as e:
                             print(f"Error decoding JSON from {url}: {e}")
                 except Exception as e:
