@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """
-listen for zendure mdns services and publish them to a mqtt broker
+Listen for zendure mdns services and poll them once every second
+Publish results to a mqtt broker and to an influxdb
 """
 
 from zeroconf import Zeroconf, ServiceBrowser
@@ -111,7 +112,7 @@ class ServicePoller:
                                 self.handle_mqtt(topics, data)
                             except Exception as e:
                                 print(f"Error publishing to MQTT for {url}: {e}")
-                                
+
                             try:
                                 self.handle_influxdb(topics[1], topics[2], data)
                             except Exception as e:

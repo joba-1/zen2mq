@@ -1,5 +1,5 @@
 [Unit]
-Description=Zendure JSON to MQTT and InfluxDB bridge
+Description=Poll Zendure mDNS services and publish results to MQTT and InfluxDB
 After=network.target
 
 [Service]
