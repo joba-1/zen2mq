@@ -25,6 +25,7 @@ class ServicePoller:
         self.mqtt_topic_prefix = os.path.splitext(os.path.basename(__file__))[0]
         self.influx_client = InfluxDBClient(
             url=INFLUX_URL,
+            org=self.mqtt_topic_prefix,
             database=self.mqtt_topic_prefix
         )
         self.write_api = self.influx_client.write_api(write_options=WriteOptions(batch_size=1))
@@ -68,11 +69,42 @@ class ServicePoller:
                             topic = f"{self.mqtt_topic_prefix}/{'/'.join(name_sections)}"
                             if self.mqtt_client:
                                 self.mqtt_client.publish(topic, json.dumps(data))
-                            
-                            point = Point(name_sections[1]) \
-                                .tag("product", name_sections[2]) \
-                                .field("data", json.dumps(data))
-                            self.write_api.write(record=point)
+
+                            # Store in InfluxDB
+                            points = []
+                            product = data.get("product", name_sections[1])
+                            sn = data.get("sn", name_sections[2])
+                            # If data contains "meterType", store each key as a field
+                            if "meterType" in data:
+                                point = Point(product) \
+                                    .tag("product", sn)
+                                for k, v in data.items():
+                                    if isinstance(v, (int, float, str)):
+                                        point.field(k, v)
+                                points.append(point)
+                            # If data contains "properties", store each key of properties as a field
+                            if "properties" in data:
+                                point = Point(product) \
+                                    .tag("product", sn)
+                                for k, v in data["properties"].items():
+                                    if k != "ts" and isinstance(v, (int, float, str)):
+                                        point.field(k, v)
+                                points.append(point)
+                            # If data contains "packData", store each list entry in measurement "packs"
+                            if "packData" in data and isinstance(data["packData"], list):
+                                for pack in data["packData"]:
+                                    if isinstance(pack, dict):
+                                        pack_point = Point("Packs") \
+                                            .tag("product", product) \
+                                            .tag("product_sn", sn) \
+                                            .tag("pack_sn", pack["sn"])
+                                        for k, v in pack.items():
+                                            if k != "sn" and isinstance(v, (int, float, str)):
+                                                pack_point.field(k, v)
+                                        points.append(pack_point)
+                            # Write all points
+                            if points:
+                                self.write_api.write(self.mqtt_topic_prefix, record=points)
                         except Exception as e:
                             print(f"Error decoding JSON from {url}: {e}")
                 except Exception as e:
