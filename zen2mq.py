@@ -8,6 +8,11 @@ import threading
 import time
 import requests
 import json
+import paho.mqtt.client as mqtt
+import os
+
+
+mqtt_info = ('job4', 1883)
 
 
 class ServicePoller:
@@ -15,6 +20,11 @@ class ServicePoller:
         self.services = {}
         self.running = False
         self.thread = None
+        self.mqtt_client = None
+        self.mqtt_topic_prefix = os.path.splitext(os.path.basename(__file__))[0]
+
+    def set_mqtt_client(self, client):
+        self.mqtt_client = client
 
     def add_service(self, name, address, port):
         self.services[name] = (address, port)
@@ -40,11 +50,16 @@ class ServicePoller:
                 url = f"http://{address}:{port}/properties/report"
                 try:
                     response = requests.get(url, timeout=2)
-                    print(f"Polled {name} at {url}: {response.status_code}")
                     if response.status_code == 200:
                         try:
                             data = response.json()
-                            print(json.dumps(data, indent=2))
+                            # Construct topic: replace hyphen by slash and cut at "._zendure"
+                            zendure_index = name.find("._zendure")
+                            if zendure_index != -1:
+                                name = name[:zendure_index]
+                            topic = f"{self.mqtt_topic_prefix}/{name.replace('-', '/')}"
+                            if self.mqtt_client:
+                                self.mqtt_client.publish(topic, json.dumps(data))
                         except Exception as e:
                             print(f"Error decoding JSON from {url}: {e}")
                 except Exception as e:
@@ -81,7 +96,6 @@ class InstanceListener:
             print(f"  Address: {info.parsed_addresses()}")
             print(f"  Port: {info.port}")
             print(f"  Properties: {info.properties}")
-            # Add to poller
             addresses = info.parsed_addresses()
             if addresses:
                 poller.add_service(name, addresses[0], info.port)
@@ -105,8 +119,15 @@ class InstanceListener:
             print(f"Instance {name} updated, but no info available yet.")
 
 
+mqtt_host, mqtt_port = mqtt_info
+mqtt_client = mqtt.Client()
+mqtt_client.connect(mqtt_host, mqtt_port)
+mqtt_client.loop_start()
+
 poller = ServicePoller()
+poller.set_mqtt_client(mqtt_client)
 poller.start()
+print("Started Zendure service poller for MQTT publishing on topic prefix:", poller.mqtt_topic_prefix)
 zeroconf = Zeroconf()
 listener = ServiceListener(zeroconf)
 browser = ServiceBrowser(zeroconf, "_services._dns-sd._udp.local.", listener)
@@ -115,4 +136,6 @@ try:
     input("Press enter to exit...\n")
 finally:
     poller.stop()
+    mqtt_client.loop_stop()
+    mqtt_client.disconnect()
     zeroconf.close()
