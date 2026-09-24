@@ -23,6 +23,15 @@ if ! grep -qs "^home = $UVPY/cpython-$PYTHON_VERSION-" "$PREFIX/.venv/pyvenv.cfg
     sudo env UV_PYTHON_INSTALL_DIR="$UVPY" uv venv --quiet --clear --managed-python --python "$PYTHON_VERSION" "$PREFIX/.venv"
 fi
 sudo uv pip install --quiet --python "$PREFIX/.venv/bin/python" "zeroconf==0.136.0" "paho-mqtt==2.1.0" "influxdb-client==1.41.0" "requests==2.32.4"
+# SELinux: executables under /usr/local/lib are lib_t, so systemd would keep
+# the service in init_t; label the interpreter and venv bin dirs bin_t
+# (semanage wants the /usr/lib form, /usr/local is an equivalence of /usr).
+if command -v semanage >/dev/null; then
+    for spec in '/usr/lib/python/[^/]+/bin(/.*)?' "/usr/lib/$(basename "$PREFIX")/\\.venv/bin(/.*)?"; do
+        sudo semanage fcontext -a -t bin_t "$spec" 2>/dev/null || sudo semanage fcontext -m -t bin_t "$spec"
+    done
+    sudo restorecon -R "$UVPY" "$PREFIX"
+fi
 sudo install -m 0755 "$SCRIPT_DIR/zen2mq.py" "$PREFIX/zen2mq.py"
 
 TMP_UNIT="$(mktemp)"
