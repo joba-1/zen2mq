@@ -11,11 +11,25 @@ import requests
 import json
 import paho.mqtt.client as mqtt
 import os
-from influxdb_client import InfluxDBClient, Point, WriteOptions
+from influxdb_client import InfluxDBClient, Point
+from influxdb_client.client.write_api import SYNCHRONOUS
+
+# NOTE on log flooding: with SYNCHRONOUS writes the influxdb_client library emits
+# nothing at the default WARNING level when a write fails (its only message is a
+# logging.debug in exceptions.py, suppressed unless root logging is set to DEBUG).
+# So the only per-outage output is our own prints below, which are throttled to
+# state transitions (first failure / recovery / giving-up-and-exiting).
 
 
 mqtt_info = ('localhost', 1883)
 INFLUX_URL = "http://localhost:8086"
+# Exit (so systemd restarts us with a fresh client) after this many
+# consecutive failed InfluxDB writes. At ~1 write/s per device this tolerates a
+# brief influxd restart but recovers from a persistently wedged client/server.
+INFLUX_MAX_CONSEC_FAILURES = 60
+# Log a failing poll on the first failure and then only every Nth, so a device
+# that is off or refusing connections cannot flood the journal at 1 line/s.
+POLL_LOG_EVERY = 300
 
 
 class ServicePoller:
@@ -28,9 +42,15 @@ class ServicePoller:
         self.influx_client = InfluxDBClient(
             url=INFLUX_URL,
             org=self.mqtt_topic_prefix,
-            database=self.mqtt_topic_prefix
+            database=self.mqtt_topic_prefix,
+            timeout=3000  # ms; keep a hung influxd from stalling the poll/MQTT loop
         )
-        self.write_api = self.influx_client.write_api(write_options=WriteOptions(batch_size=1))
+        # Synchronous writes so failures raise here (and are caught in
+        # poll_services) instead of being swallowed by a background batch thread
+        # that can wedge on a dead connection and never recover.
+        self.write_api = self.influx_client.write_api(write_options=SYNCHRONOUS)
+        self.influx_fail_count = 0
+        self.poll_fail_counts = {}
 
     def set_mqtt_client(self, client):
         self.mqtt_client = client
@@ -99,6 +119,11 @@ class ServicePoller:
                 url = f"http://{address}:{port}/properties/report"
                 try:
                     response = requests.get(url, timeout=2)
+                    # Report recovery once, then reset.
+                    if self.poll_fail_counts.get(url):
+                        print(f"Polling {url} recovered after "
+                              f"{self.poll_fail_counts[url]} failures", flush=True)
+                        self.poll_fail_counts[url] = 0
                     if response.status_code == 200:
                         try:
                             data = response.json()
@@ -116,13 +141,34 @@ class ServicePoller:
 
                             try:
                                 self.handle_influxdb(topics[1], topics[2], data)
+                                # Report recovery once, then reset.
+                                if self.influx_fail_count:
+                                    print(f"InfluxDB writes recovered after "
+                                          f"{self.influx_fail_count} failures", flush=True)
+                                    self.influx_fail_count = 0
                             except Exception as e:
-                                print(f"Error writing to InfluxDB for {url}: {e}")
+                                self.influx_fail_count += 1
+                                # Log only on transitions, not every failed write,
+                                # so an outage doesn't flood the journal.
+                                if self.influx_fail_count == 1:
+                                    print(f"Error writing to InfluxDB for {url}: {e}",
+                                          flush=True)
+                                if self.influx_fail_count >= INFLUX_MAX_CONSEC_FAILURES:
+                                    print(f"InfluxDB writes failing persistently "
+                                          f"({self.influx_fail_count}x); exiting for "
+                                          f"systemd restart", flush=True)
+                                    os._exit(1)
 
                         except Exception as e:
                             print(f"Error decoding JSON from {url}: {e}")
                 except Exception as e:
-                    print(f"Error polling {name} at {url}: {e}")
+                    count = self.poll_fail_counts.get(url, 0) + 1
+                    self.poll_fail_counts[url] = count
+                    # Log only on transitions and then rarely, so an offline
+                    # device does not flood the journal once per second.
+                    if count == 1 or count % POLL_LOG_EVERY == 0:
+                        print(f"Error polling {name} at {url} ({count}x): {e}",
+                              flush=True)
             time.sleep(1)
 
 
@@ -157,6 +203,7 @@ class InstanceListener:
             print(f"  Properties: {info.properties}")
             addresses = info.parsed_addresses()
             if addresses:
+                print(f"add service {addresses[0]}") 
                 poller.add_service(name, addresses[0], info.port)
         else:
             print(f"Instance {name} added, but no info available yet.")
@@ -187,6 +234,9 @@ poller = ServicePoller()
 poller.set_mqtt_client(mqtt_client)
 poller.start()
 print("Started Zendure service poller for MQTT publishing on topic prefix:", poller.mqtt_topic_prefix)
+
+# hack, while sf800pro zeroconf doesn't work
+poller.add_service('Zendure-solarFlow800Pro-EOA1NHN3N233827._zendure._tcp.local.', 'zendure', 80)
 
 zeroconf = Zeroconf()
 listener = ServiceListener(zeroconf)
