@@ -1,0 +1,18 @@
+[Unit]
+Description=Poll Zendure mDNS services and publish results to MQTT and InfluxDB
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Environment=ZEN2MQ_MQTT_HOST=mqtt
+Environment=ZEN2MQ_INFLUX_URL=http://influx:8086
+# The script name sets the MQTT topic prefix and the InfluxDB database: keep zen2mq.py
+ExecStart=@PREFIX@/.venv/bin/python -u @PREFIX@/zen2mq.py
+WorkingDirectory=@PREFIX@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

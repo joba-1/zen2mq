@@ -21,8 +21,9 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 # state transitions (first failure / recovery / giving-up-and-exiting).
 
 
-mqtt_info = ('localhost', 1883)
-INFLUX_URL = "http://localhost:8086"
+# Service aliases, never host names or IPs; the environment overrides them.
+mqtt_info = (os.environ.get("ZEN2MQ_MQTT_HOST", "mqtt"), int(os.environ.get("ZEN2MQ_MQTT_PORT", "1883")))
+INFLUX_URL = os.environ.get("ZEN2MQ_INFLUX_URL", "http://influx:8086")
 # Exit (so systemd restarts us with a fresh client) after this many
 # consecutive failed InfluxDB writes. At ~1 write/s per device this tolerates a
 # brief influxd restart but recovers from a persistently wedged client/server.
